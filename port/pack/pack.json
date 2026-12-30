@@ -1,0 +1,20 @@
+{
+ "format": 1,
+ "name": "gnosia",
+ "vita": {"title_id": "GNSA00001", "title": "GNOSIA", "data": "ux0:radical-data/gnosia/Data", "platform": "WindowsPlayer", "cg_programs": "work/shaders/cg/cg-programs.txt"},
+ "toolchain": {"cecil": "${GNOSIA_CECIL}"},
+ "pass_sources": ["passes/*.cs"],
+ "assemblies": [
+  {"name": "Unity.ResourceManager", "replacement": {"sources": ["compat/resourcemanager/*.cs"], "references": ["mscorlib.dll"]}},
+  {"name": "Unity.Addressables", "replacement": {"sources": ["compat/addressables/*.cs"], "references": ["mscorlib.dll", "UnityEngine.CoreModule.dll", "Unity.ResourceManager.dll"], "bound_by": ["Assembly-CSharp"]}},
+  {"name": "GnosiaCompat", "replacement": {"sources": ["compat/net/*.cs"], "references": ["mscorlib.dll", "UnityEngine.CoreModule.dll", "ICSharpCode.SharpZipLib.dll"], "bound_by": ["Assembly-CSharp", "Assembly-CSharp-firstpass", "Rewired_Core"], "new_assembly": true}},
+  {"name": "Assembly-CSharp-firstpass", "passes": ["Platform", "Redirect"], "forbid_native": ["steam_api", "sdkencryptedappticket"]},
+  {"name": "Assembly-CSharp", "passes": ["Platform", "Redirect", "Scenarios", "Saving", "LanguageRow", "Trophies"]},
+  {"name": "GalaxyCSharp", "passes": ["Platform", "Redirect"]},
+  {"name": "Rewired_Core", "passes": ["Platform", "Redirect"]},
+  {"name": "Rewired_Windows", "replacement": {"sources": ["compat/rewired_windows/*.cs"], "references": ["mscorlib.dll"], "bound_by": ["Assembly-CSharp"]}},
+  {"name": "ICSharpCode.SharpZipLib"},
+  {"name": "Unity.TextMeshPro", "passes": ["Platform"]},
+  {"name": "UnityEngine.UI"}
+ ]
+}

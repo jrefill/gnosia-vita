@@ -1,0 +1,35 @@
+# Local toolchains, upstream checkouts, build output
+/.tooling/
+/references/
+/work/
+__pycache__/
+*.pyc
+
+# The working plan: what others need of it is in docs/
+/PLAN.md
+
+# Never commit game files, or anything of Unity's or Sony's
+Gnosia_Data/
+*.vpk
+*.bundle
+*.assets
+*.resS
+*.resource
+*.dll
+*.exe
+*.suprx
+*.skprx
+*.pkg
+*.gxp
+*.dxbc
+*.save
+TROPHY.TRP
+typetrees/
+
+# The patcher: made by packaging/build_kit.py and build_windows.ps1
+/vita_patcher/kit.zip
+/packaging/build/
+/packaging/dist/
+
+# The VitaDB listing: its draft, pictures of the game and the VPK
+/release/

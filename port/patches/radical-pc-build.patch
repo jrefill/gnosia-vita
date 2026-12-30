@@ -1,0 +1,64 @@
+diff --git a/tools/recovered/build.py b/tools/recovered/build.py
+index ca14ffaa..00f8a56d 100644
+--- a/tools/recovered/build.py
++++ b/tools/recovered/build.py
+@@ -1215,10 +1215,10 @@ def build_repairs(p):
+     rules = list(p.pack.rules) if p.pack else []
+     passes = list(p.pack.pass_sources) if p.pack else []
+     src = engine + rules + [HERE / "repairs" / n for n in DRIVER_FILES] + passes
+-    run([p.csc, "-nologo", "-langversion:5", _csc_debug_flag(p.csc), f"-out:{p.exe}", f"-r:{p.cecil}", *src],
++    run([p.csc, "-nologo", "-langversion:5", "-define:CECIL_0_11", _csc_debug_flag(p.csc), f"-out:{p.exe}", f"-r:{p.cecil}", *src],
+         out=p.root / "repairs-build.log")
+     # ILDump: a method's IL, for reading a gap or a divergence against the native code.
+-    run([p.csc, "-nologo", "-langversion:5", f"-out:{p.ildump}", f"-r:{p.cecil}", *engine,
++    run([p.csc, "-nologo", "-langversion:5", "-define:CECIL_0_11", f"-out:{p.ildump}", f"-r:{p.cecil}", *engine,
+          HERE / "repairs" / "ILDump.cs", HERE / "repairs" / "NoRules.cs", *rules], out=p.root / "ildump-build.log")
+     # What it was built from, for tests that build a driver of their own with a synthetic pass (build_driver).
+     (out / "toolchain.json").write_text(json.dumps({"engine": str(p.engine), "cecil": str(p.cecil),
+@@ -1235,7 +1235,7 @@ def build_driver(engine, cecil, out_dir, extra_sources, log_path):
+     shutil.copy2(cecil, out_dir)
+     exe = out_dir / "RecoveredRepairs.exe"
+     src = [Path(engine) / f"{n}.cs" for n in ENGINE_FILES] + [HERE / "repairs" / n for n in DRIVER_FILES] + list(extra_sources)
+-    run([CSC, "-nologo", "-langversion:5", f"-out:{exe}", f"-r:{cecil}", *src], out=log_path)
++    run([CSC, "-nologo", "-langversion:5", "-define:CECIL_0_11", f"-out:{exe}", f"-r:{cecil}", *src], out=log_path)
+     return exe
+ 
+ 
+@@ -1901,7 +1901,10 @@ def dn2cpp_build_pc(p, a, after):
+     import objcache
+     import threading
+     target_triple = "x86_64-linux-gnu" if p.linux else "x86_64-w64-mingw32"
+-    flags_key = objcache.key(cxx_id, target_triple, *common_flags)
++    # RADICAL_DN2CPP_CLANG: a JSON list, the start of a Clang command for the generated units (GCC does the rest).
++    gen_cxx = json.loads(os.environ.get("RADICAL_DN2CPP_CLANG") or "null")
++    flags_key = objcache.key(cxx_id, target_triple, *(gen_cxx or []), *common_flags)
++    gen_cxx, use_clang = gen_cxx or [cxx_exe], bool(gen_cxx)
+     try:
+         cfg = vita.local_config.load()  # docs/local-config.md; vita.py loads it
+     except Exception:  # an unreadable local config only turns the shared cache off
+@@ -1950,11 +1953,15 @@ def dn2cpp_build_pc(p, a, after):
+             if files is None:
+                 rec.unlink(missing_ok=True)
+                 depfile = pch_dir / "generated.h.gch.d"
+-                run([cxx_exe, *common_flags, *inc_flags, "-MMD", "-MF", depfile, "-x", "c++-header", gen_h, "-o", gch],
++                run([*gen_cxx, *common_flags, *inc_flags, "-MMD", "-MF", depfile, "-x", "c++-header", gen_h, "-o", gch],
+                     out=p.arch_dir / "dn2cpp-cc-pch.log")
+                 files = deps.from_depfile(depfile, compile_cwd)
+                 write_deps_record(rec, base, files)
+             pch_deps[:] = files
++            if use_clang:
++                (cpp_dir / "generated.h.gch").unlink(missing_ok=True)
++                pch_flags = ["-include-pch", gch]
++                return pch_flags
+             # GCC takes a .gch beside the header it would include: `#include "generated.h"` is found in the
+             # unit's own folder first, so the PCH goes there too (a hard link when the volume allows).
+             beside = cpp_dir / "generated.h.gch"
+@@ -1984,7 +1991,7 @@ def dn2cpp_build_pc(p, a, after):
+             # The runtime's own sources include no generated.h: the PCH flags only matter for generated units.
+             flags = pch() if src.parent == cpp_dir else []
+             depfile = Path(str(obj) + ".d")
+-            run([cxx_exe, *common_flags, *flags, *inc_flags, "-MMD", "-MF", depfile, "-c", src, "-o", obj],
++            run([*(gen_cxx if src.parent == cpp_dir else [cxx_exe]), *common_flags, *flags, *inc_flags, "-MMD", "-MF", depfile, "-c", src, "-o", obj],
+                 out=p.arch_dir / f"dn2cpp-cc-{src.stem}.log")
+             times.append((src.name, time.time() - t0, "compiled"))
+             files = deps.from_depfile(depfile, compile_cwd, skip=src)

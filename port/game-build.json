@@ -1,0 +1,11 @@
+{
+ "name": "Steam build 20264817",
+ "files": {
+  "Managed/Assembly-CSharp.dll": "d5b0f013fc343e5cdde56f598a251c7cd7acfdd258430910b50707faf2362fe2",
+  "Managed/Assembly-CSharp-firstpass.dll": "6f1a12de2be36de5257522bc126238c25c007bde2c94eb72aa4df29d622dc098",
+  "Managed/Unity.TextMeshPro.dll": "6113cb13aa4bcd77d422e5f165bcd13d270a847d59e43f959cf456e7a0b048a0",
+  "Managed/UnityEngine.UI.dll": "77de7e3fc336635d9bafc618106c74d3d9a3af41a29286eee88060e57f2d4956",
+  "globalgamemanagers": "58c7668777d709ab68ef5b978afc8c34d6b525f85efccd0a34eef7975b2229c5",
+  "sharedassets0.assets": "f97e8e126e3b2419d4748af6c0550715a208c02166b543f224e8895434470057"
+ }
+}

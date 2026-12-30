@@ -1,0 +1,2 @@
+# Kept though no code reaches them. An engine call returns this type (Animator.runtimeAnimatorController).
+UnityEngine.RuntimeAnimatorController

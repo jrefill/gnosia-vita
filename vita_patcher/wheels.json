@@ -1,0 +1,109 @@
+{
+ "windows": [
+  {
+   "name": "UnityPy",
+   "file": "unitypy-1.25.4-cp312-cp312-win_amd64.whl",
+   "url": "https://files.pythonhosted.org/packages/5a/ff/916b14f08ebbf4ee30a29e4b5bec592ed62dc0c0b9276a95f903a1da102c/unitypy-1.25.4-cp312-cp312-win_amd64.whl",
+   "size": 438396,
+   "sha256": "5e3f6fa44e23e7fc52a32f128d709a97901e0d10e3d87e0b602c5f5a58e3a4ef"
+  },
+  {
+   "name": "pillow",
+   "file": "pillow-13.0.0-cp312-cp312-win_amd64.whl",
+   "url": "https://files.pythonhosted.org/packages/ff/cd/73a79ecdc822076002eb24b5e1e4a530b0bb5310fcb6d239abbec877110b/pillow-13.0.0-cp312-cp312-win_amd64.whl",
+   "size": 7272166,
+   "sha256": "ff3fe9eb621fbb9db4c4be33ab946f6bac5f98ab50ca8d3260503653656c961b"
+  },
+  {
+   "name": "lz4",
+   "file": "lz4-4.4.5-cp312-cp312-win_amd64.whl",
+   "url": "https://files.pythonhosted.org/packages/a5/0b/a54cd7406995ab097fceb907c7eb13a6ddd49e0b231e448f1a81a50af65c/lz4-4.4.5-cp312-cp312-win_amd64.whl",
+   "size": 99497,
+   "sha256": "713a777de88a73425cf08eb11f742cd2c98628e79a8673d6a52e3c5f0c116f33"
+  },
+  {
+   "name": "brotli",
+   "file": "brotli-1.2.1-cp312-cp312-win_amd64.whl",
+   "url": "https://files.pythonhosted.org/packages/3e/82/b7f6c56393f2224ff4108cf1cc255921be1c0ae5962163edbe367c8a55bc/brotli-1.2.1-cp312-cp312-win_amd64.whl",
+   "size": 371081,
+   "sha256": "f5342b8256476554b4045db8b7bf4dc4044d0405485f220f0cd80764bc0d7faf"
+  },
+  {
+   "name": "texture2ddecoder",
+   "file": "texture2ddecoder-1.0.6-cp311-abi3-win_amd64.whl",
+   "url": "https://files.pythonhosted.org/packages/ac/f8/cbbefcb1b3435aea8ef1b3d65622c933f79ea7c70af4d4571f667277cc86/texture2ddecoder-1.0.6-cp311-abi3-win_amd64.whl",
+   "size": 64500,
+   "sha256": "1bad8209d9dfbfc7daf13ea2e545236ea2bbc1e423b2992b6e7563909975a47b"
+  },
+  {
+   "name": "astc-encoder-py",
+   "file": "astc_encoder_py-0.1.12-cp37-abi3-win_amd64.whl",
+   "url": "https://files.pythonhosted.org/packages/81/36/9c36fdcedc314f514298f602661518a1525bcb37d81c1197fc290bce8484/astc_encoder_py-0.1.12-cp37-abi3-win_amd64.whl",
+   "size": 2533265,
+   "sha256": "a45d375fc6b0ff2cd3d772aab3eef19a6b7f3e067306e11fab37820ea9576121"
+  },
+  {
+   "name": "archspec",
+   "file": "archspec-0.2.9-py3-none-any.whl",
+   "url": "https://files.pythonhosted.org/packages/06/05/ee5faa11bfc7828e498cbe60df5af3eb383a22ad49643164544370271808/archspec-0.2.9-py3-none-any.whl",
+   "size": 89526,
+   "sha256": "67351c3a1284f965d3c610ba0c1f793718c207ecb9b071779090372eb2884c6c"
+  },
+  {
+   "name": "fmod_toolkit",
+   "file": "fmod_toolkit-0.1.3-cp38-abi3-win_amd64.whl",
+   "url": "https://files.pythonhosted.org/packages/4e/6b/608e1f9467fa54e370b9643d25d9be21e10cc1370cd4261f828a2c5e932a/fmod_toolkit-0.1.3-cp38-abi3-win_amd64.whl",
+   "size": 795705,
+   "sha256": "33256c13ab84deadc443c6fd428938827469b0df964261c314863b430239dee2"
+  },
+  {
+   "name": "pyfmodex",
+   "file": "pyfmodex-0.7.2-py3-none-any.whl",
+   "url": "https://files.pythonhosted.org/packages/2c/7b/f7fdcdf6a6e8fd951c41e91baae8c1cecfffc2ed3199157afd6ab5728716/pyfmodex-0.7.2-py3-none-any.whl",
+   "size": 126703,
+   "sha256": "1c42112b788e80ee7b4b57ae25bbbc0a98eb1e32a8e7c9e1246698cdf72efa9d"
+  },
+  {
+   "name": "fsspec",
+   "file": "fsspec-2026.9.0-py3-none-any.whl",
+   "url": "https://files.pythonhosted.org/packages/6c/c0/a98505f18594f1bce828bb159cec0fcf9860562f1a2c85913409fc8f3d9e/fsspec-2026.9.0-py3-none-any.whl",
+   "size": 221738,
+   "sha256": "8dd6e646e99ea382bd85f97a45e6b526a442d79423a7dc673f1e2756d05fcb5f"
+  },
+  {
+   "name": "attrs",
+   "file": "attrs-26.1.0-py3-none-any.whl",
+   "url": "https://files.pythonhosted.org/packages/64/b4/17d4b0b2a2dc85a6df63d1157e028ed19f90d4cd97c36717afef2bc2f395/attrs-26.1.0-py3-none-any.whl",
+   "size": 67548,
+   "sha256": "c647aa4a12dfbad9333ca4e71fe62ddc36f4e63b2d260a37a8b83d2f043ac309"
+  },
+  {
+   "name": "numpy",
+   "file": "numpy-1.26.4-cp312-cp312-win_amd64.whl",
+   "url": "https://files.pythonhosted.org/packages/16/2e/86f24451c2d530c88daf997cb8d6ac622c1d40d19f5a031ed68a4b73a374/numpy-1.26.4-cp312-cp312-win_amd64.whl",
+   "size": 15517754,
+   "sha256": "08beddf13648eb95f8d867350f6a018a4be2e5ad54c8d8caed89ebca558b2818"
+  },
+  {
+   "name": "cmake",
+   "file": "cmake-4.5.1-py3-none-win_amd64.whl",
+   "url": "https://files.pythonhosted.org/packages/fc/a1/d8c4cfbf1a484915cdc4019597754e69d2a7a7d0d2397a9f1543f279decc/cmake-4.5.1-py3-none-win_amd64.whl",
+   "size": 43911938,
+   "sha256": "0ed06e4d5cee956328663a33ad6b76f0ec36a8df611dba8b212c282776263fdb"
+  },
+  {
+   "name": "ninja",
+   "file": "ninja-1.13.2-py3-none-win_amd64.whl",
+   "url": "https://files.pythonhosted.org/packages/3f/dd/3766b5f4d32e8a9b97d195496b0b01fbbe2e1a41669dab0cd6492a6ce199/ninja-1.13.2-py3-none-win_amd64.whl",
+   "size": 311798,
+   "sha256": "1293f4078278b70d0ee4b6cc8f3a9e030656c9b2f59909970343c4fe76070118"
+  },
+  {
+   "name": "etcpak",
+   "file": "etcpak-0.9.15-cp37-abi3-win_amd64.whl",
+   "url": "https://files.pythonhosted.org/packages/65/d5/6659ba74d4fec78a46dcf4ae6780c6fac34acf041c8e4d63bba709995a4d/etcpak-0.9.15-cp37-abi3-win_amd64.whl",
+   "size": 1132728,
+   "sha256": "669d902eeb774bc6d4df226183c09c3d03c9fc0f47b4c0c20030fc2b39eec2f2"
+  }
+ ]
+}

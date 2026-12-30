@@ -1,0 +1,1252 @@
+diff --git a/CMakeLists.txt b/CMakeLists.txt
+index e7e2ed46..76708d8c 100644
+--- a/CMakeLists.txt
++++ b/CMakeLists.txt
+@@ -356,6 +356,7 @@ add_library(radical_runtime OBJECT
+   runtime/player/state_hash.cpp
+   runtime/player/state_hash_core.cpp
+   runtime/bindings/core.cpp
++  runtime/bindings/event.cpp
+   runtime/bindings/playables.cpp
+   runtime/bindings/camera.cpp
+   runtime/bindings/box_collider.cpp
+@@ -690,7 +691,7 @@ if(WIN32 OR RADICAL_LINUX_X64)
+   target_include_directories(radical_win32_shim_host_check PRIVATE runtime/dn2cpp)
+   target_compile_options(radical_win32_shim_host_check PRIVATE -Wall -Wextra -Wno-unused-function)
+   radical_add_test(win32_vita_shim
+-    SOURCES tests/dn2cpp/win32_vita_shim_test.cpp runtime/dn2cpp/dn2cpp_win32_vita_shim.cpp
++    SOURCES tests/dn2cpp/win32_vita_shim_test.cpp runtime/dn2cpp/dn2cpp_win32_vita_shim.cpp runtime/dn2cpp/dn2cpp_openssl_aes.cpp
+     LIBS radical_native_thread)
+   target_compile_definitions(radical_win32_vita_shim_test PRIVATE RADICAL_WIN32_SHIM_HOST_TEST)
+   target_include_directories(radical_win32_vita_shim_test PRIVATE runtime/dn2cpp)
+diff --git a/hosts/vita/game.cmake b/hosts/vita/game.cmake
+index 863367c2..909525fd 100644
+--- a/hosts/vita/game.cmake
++++ b/hosts/vita/game.cmake
+@@ -440,6 +440,14 @@ if(EXISTS "${_G}/cg-jobs.bin")
+   list(APPEND _VPK_PACK_ARGS -a "${_G}/cg-jobs.bin=cg-jobs.bin")
+   list(APPEND _VPK_RESOURCES "${_G}/cg-jobs.bin")
+ endif()
++# The type trees, so that a console can't be left without them (radical-game.txt: schemas app0:typetrees).
++if(EXISTS "${_G}/typetrees")
++  file(GLOB _TYPETREE_FILES RELATIVE "${_G}/typetrees" CONFIGURE_DEPENDS "${_G}/typetrees/*.bin")
++  foreach(f IN LISTS _TYPETREE_FILES)
++    list(APPEND _VPK_PACK_ARGS -a "${_G}/typetrees/${f}=typetrees/${f}")
++    list(APPEND _VPK_RESOURCES "${_G}/typetrees/${f}")
++  endforeach()
++endif()
+ if(EXISTS "${_G}/shader-cache.bin")
+   list(APPEND _VPK_PACK_ARGS -a "${_G}/shader-cache.bin=shader-cache.bin")
+   list(APPEND _VPK_RESOURCES "${_G}/shader-cache.bin")
+diff --git a/hosts/vita/game_main.cpp b/hosts/vita/game_main.cpp
+index 734ed2a5..f795e028 100644
+--- a/hosts/vita/game_main.cpp
++++ b/hosts/vita/game_main.cpp
+@@ -177,6 +177,9 @@ void GC_set_abort_func(GC_abort_func);
+ 
+ void* __stack_base__ = nullptr;
+ 
++// Only in a build whose game code is a module of its own: where it is, and what kept it from loading, or null.
++extern "C" const char* radical_split_problem(unsigned* base, unsigned* size) __attribute__((weak));
++
+ // The runtime's loaded data segment (dn2cpp_gc.cpp).
+ void dn2cpp_vita_data_segment(uintptr_t* lo, uintptr_t* hi);
+ extern "C" {
+@@ -1497,7 +1500,7 @@ void show_boot_error_dialog(const std::string& message, gfx::Device* dev = nullp
+         return;
+     }
+     gfx::gxm::set_common_dialog_active(true);
+-    while (sceMsgDialogGetStatus() != SCE_COMMON_DIALOG_STATUS_FINISHED) present_dialog(dev);
++    while (sceMsgDialogGetStatus() == SCE_COMMON_DIALOG_STATUS_RUNNING) present_dialog(dev);  // NONE: no dialog to wait for
+     sceMsgDialogTerm();
+     gfx::gxm::set_common_dialog_active(false);
+ }
+@@ -1533,6 +1536,33 @@ bool prepare_launch_shaders() {
+     return ok;
+ }
+ 
++// True when one of the schema folders (split at ';') holds a schema. Without any, every asset becomes a placeholder and
++// the game runs as an empty black scene that answers no button, so the host stops with a message instead.
++bool has_schemas(const std::string& dirs) {
++    for (size_t i = 0; i <= dirs.size();) {
++        size_t j = dirs.find(';', i);
++        if (j == std::string::npos) j = dirs.size();
++        const SceUID d = sceIoDopen(dirs.substr(i, j - i).c_str());
++        i = j + 1;
++        if (d < 0) continue;
++        bool found = false;
++        SceIoDirent e;
++        while (!found && (std::memset(&e, 0, sizeof e), sceIoDread(d, &e) > 0)) {
++            const std::string name = e.d_name;
++            found = name.size() > 4 && name.compare(name.size() - 4, 4, ".bin") == 0 && e.d_stat.st_size > 0;
++        }
++        sceIoDclose(d);
++        if (found) return true;
++    }
++    return false;
++}
++
++int fail_missing_files(const std::string& message) {
++    RERROR("host", "%s", message.c_str());
++    show_boot_error_dialog(message);
++    return 1;
++}
++
+ int fail_data_check(const std::string& detail) {
+     RERROR("host", "%s (%s)", data_pack_check::kMismatchHeadline, detail.c_str());
+     show_boot_error_dialog(data_pack_check::format_player_error(detail));
+@@ -1669,6 +1699,12 @@ int run_game() {
+         }
+     }
+ 
++    if (radical_split_problem) {
++        unsigned base = 0, size = 0;
++        if (const char* problem = radical_split_problem(&base, &size)) return fail_missing_files(problem);
++        RLOG("host", "game module at 0x%08X, %u bytes", base, size);
++    }
++
+     // The game's Cg programs, before any shader loads (render/program_source.h).
+     {
+         std::string manifest = g_config.cg_programs;
+@@ -1694,6 +1730,11 @@ int run_game() {
+     if (bench) {
+         RLOG("host", "bench mode (%s): skipping game data and texture pack", bench);
+     } else {
++        if (!file_exists(g_config.data + "/globalgamemanagers"))
++            return fail_missing_files("The game files are missing.\n\nThis file should exist:\n" + g_config.data +
++                                      "/globalgamemanagers");
++        if (!has_schemas(g_config.schemas))
++            return fail_missing_files("The engine's type data is missing. Looked in:\n" + g_config.schemas);
+         bool opened;
+         {
+             profile::Scope timed(profile::counter("host: asset database open"));
+diff --git a/runtime/bindings/core.cpp b/runtime/bindings/core.cpp
+index 83cac07b..1668a142 100644
+--- a/runtime/bindings/core.cpp
++++ b/runtime/bindings/core.cpp
+@@ -1013,6 +1013,13 @@ RADICAL_ICALL("UnityEngine.GameObject::GetComponentInParent(System.Type,System.B
+         player::get_component_in_parent(game_object_of(managed::cached_ptr(self)), class_of(type), inactive));
+ }
+ 
++// Unity 2019.4: active objects only.
++RADICAL_ICALL("UnityEngine.GameObject::GetComponentInParent(System.Type)", Il2CppObject*,
++              game_object_component_in_parent_2019, (Il2CppObject* self, Il2CppReflectionType* type)) {
++    return managed::wrapper_of(
++        player::get_component_in_parent(game_object_of(managed::cached_ptr(self)), class_of(type), false));
++}
++
+ RADICAL_DIRECT_VOID2("UnityEngine.Component::GetComponentFastPath(System.Type,System.IntPtr)",
+                      component_get_fast_direct, get_component_fast_path, Il2CppReflectionType*, intptr_t)
+ RADICAL_DIRECT_VOID2("UnityEngine.Component::GetComponentsForListInternal(System.Type,System.Object)",
+diff --git a/runtime/bindings/event.cpp b/runtime/bindings/event.cpp
+new file mode 100644
+index 00000000..b6c5838e
+--- /dev/null
++++ b/runtime/bindings/event.cpp
+@@ -0,0 +1,106 @@
++// UnityEngine.Event (IMGUIModule): keyboard events, for text fields (TMP_InputField, UI.InputField), which read
++// Event.PopEvent while they are focused. No IMGUI pass runs, so there are no layout, repaint or mouse events.
++//
++// As in Unity's Windows player, a key press is a KeyDown with its keyCode, and the text it types a KeyDown of its
++// own with only `character`. What a frame leaves in the queue is gone in the next. Held keys don't repeat.
++#include <cstdint>
++#include <deque>
++
++#include "bindings/marshal.h"
++#include "input/input.h"
++#include "scripting/icalls.h"
++#include "scripting/managed.h"
++
++using namespace radical;
++
++namespace {
++
++enum : int32_t { kKeyDown = 4, kKeyUp = 5, kIgnore = 11 };
++enum : int32_t { kShift = 1, kControl = 2, kAlt = 4, kCommand = 8 };
++
++struct Event {
++    int32_t type = kIgnore;
++    int32_t key = 0;
++    int32_t modifiers = 0;
++    uint16_t character = 0;
++};
++
++Event* native(Il2CppObject* self) {
++    void* p = nullptr;
++    if (self) managed::instance_field(self, "m_Ptr", &p);
++    return static_cast<Event*>(p);
++}
++
++int32_t modifiers_now() {
++    // KeyCode: RightShift 303, LeftShift 304, RightControl 305, LeftControl 306, RightAlt 307, LeftAlt 308,
++    // RightCommand 309, LeftCommand 310.
++    auto held = [](int a, int b) { return input::get_key(a) || input::get_key(b); };
++    return (held(303, 304) ? kShift : 0) | (held(305, 306) ? kControl : 0) | (held(307, 308) ? kAlt : 0) |
++           (held(309, 310) ? kCommand : 0);
++}
++
++std::deque<Event>& queue() {
++    static std::deque<Event> events;
++    static uint64_t latched = ~uint64_t(0);
++    if (latched != input::latch_count()) {
++        latched = input::latch_count();
++        events.clear();
++        const int32_t mods = modifiers_now();
++        for (int k = 1; k < input::key::Mouse0; k++)
++            if (input::get_key_down(k)) events.push_back({kKeyDown, k, mods, 0});
++        for (char16_t c : input::input_string()) events.push_back({kKeyDown, 0, mods, uint16_t(c == u'\r' ? u'\n' : c)});
++        for (int k = 1; k < input::key::Mouse0; k++)
++            if (input::get_key_up(k)) events.push_back({kKeyUp, k, mods, 0});
++    }
++    return events;
++}
++
++}  // namespace
++
++RADICAL_ICALL("UnityEngine.Event::Internal_Create(System.Int32)", void*, event_create, (int32_t)) { return new Event; }
++
++RADICAL_ICALL("UnityEngine.Event::Internal_Destroy(System.IntPtr)", void, event_destroy, (void* p)) {
++    delete static_cast<Event*>(p);
++}
++
++RADICAL_ICALL("UnityEngine.Event::PopEvent(UnityEngine.Event)", bool, event_pop, (Il2CppObject* out)) {
++    auto& events = queue();
++    Event* e = native(out);
++    if (!e || events.empty()) return false;
++    *e = events.front();
++    events.pop_front();
++    return true;
++}
++
++RADICAL_ICALL("UnityEngine.Event::Internal_Use()", void, event_use, (Il2CppObject* self)) {
++    if (Event* e = native(self)) e->type = 12;  // EventType.Used
++}
++
++RADICAL_ICALL("UnityEngine.Event::get_rawType()", int32_t, event_raw_type, (Il2CppObject* self)) {
++    const Event* e = native(self);
++    return e ? e->type : int32_t(kIgnore);
++}
++
++RADICAL_ICALL("UnityEngine.Event::get_type()", int32_t, event_type, (Il2CppObject* self)) {
++    const Event* e = native(self);
++    return e ? e->type : int32_t(kIgnore);
++}
++
++RADICAL_ICALL("UnityEngine.Event::get_keyCode()", int32_t, event_key_code, (Il2CppObject* self)) {
++    const Event* e = native(self);
++    return e ? e->key : 0;
++}
++
++RADICAL_ICALL("UnityEngine.Event::get_character()", uint16_t, event_character, (Il2CppObject* self)) {
++    const Event* e = native(self);
++    return e ? e->character : uint16_t(0);
++}
++
++RADICAL_ICALL("UnityEngine.Event::get_modifiers()", int32_t, event_modifiers, (Il2CppObject* self)) {
++    const Event* e = native(self);
++    return e ? e->modifiers : 0;
++}
++
++RADICAL_ICALL("UnityEngine.Event::get_commandName()", Il2CppString*, event_command_name, (Il2CppObject*)) {
++    return il2cpp::il2cpp_string_new_utf16(nullptr, 0);
++}
+diff --git a/runtime/bindings/mesh.cpp b/runtime/bindings/mesh.cpp
+index 682598fd..fab4134a 100644
+--- a/runtime/bindings/mesh.cpp
++++ b/runtime/bindings/mesh.cpp
+@@ -569,6 +569,16 @@ RADICAL_ICALL("UnityEngine.Mesh::SetIndicesImpl(System.Int32,UnityEngine.MeshTop
+ RADICAL_DIRECT_VOID1("UnityEngine.Mesh::ClearImpl(System.Boolean)", mesh_clear_direct, mesh_clear, bool)
+ RADICAL_DIRECT_VOID1("UnityEngine.Mesh::RecalculateBoundsImpl(UnityEngine.Rendering.MeshUpdateFlags)",
+                      mesh_recalculate_bounds_direct, mesh_recalculate_bounds, int32_t)
++// Unity 2019.4 has no MeshUpdateFlags on these.
++RADICAL_ICALL("UnityEngine.Mesh::RecalculateBoundsImpl()", void, mesh_recalculate_bounds_2019, (Il2CppObject* self)) {
++    mesh_recalculate_bounds(managed::cached_ptr(self), 0);
++}
++RADICAL_ICALL("UnityEngine.Mesh::SetArrayForChannelImpl(UnityEngine.Rendering.VertexAttribute,UnityEngine.Rendering.VertexAttributeFormat,System.Int32,System.Array,System.Int32,System.Int32,System.Int32)",
++              void, mesh_set_array_for_channel_2019,
++              (Il2CppObject* self, int32_t channel, int32_t format, int32_t dim, Il2CppArray* values, int32_t array_size,
++               int32_t start, int32_t count)) {
++    mesh_set_array_for_channel(managed::cached_ptr(self), channel, format, dim, values, array_size, start, count, 0);
++}
+ RADICAL_DIRECT_VOID1("UnityEngine.Mesh::UploadMeshDataImpl(System.Boolean)", mesh_upload_mesh_data_direct,
+                      mesh_upload_mesh_data, bool)
+ RADICAL_DIRECT_VOID0("UnityEngine.Mesh::MarkModified()", mesh_mark_modified_direct, mesh_mark_modified)
+diff --git a/runtime/bindings/resources.cpp b/runtime/bindings/resources.cpp
+index c636b2a4..ed514b22 100644
+--- a/runtime/bindings/resources.cpp
++++ b/runtime/bindings/resources.cpp
+@@ -566,6 +566,17 @@ RADICAL_ICALL("UnityEngine.ResourcesAPIInternal::LoadAll(System.String,System.Ty
+     return load_all_resources(managed::to_utf8(path), type);
+ }
+ 
++// Unity 2019.4 has these on Resources itself; ResourcesAPIInternal came later.
++RADICAL_ICALL("UnityEngine.Resources::Load(System.String,System.Type)", Il2CppObject*, resources_load_2019,
++              (Il2CppString* path, Il2CppReflectionType* type)) {
++    return managed::wrapper_of(load_resource(managed::to_utf8(path), class_of(type)));
++}
++
++RADICAL_ICALL("UnityEngine.Resources::LoadAll(System.String,System.Type)", Il2CppArray*, resources_load_all_2019,
++              (Il2CppString* path, Il2CppReflectionType* type)) {
++    return load_all_resources(managed::to_utf8(path), type);
++}
++
+ RADICAL_ICALL("UnityEngine.ResourcesAPIInternal::FindObjectsOfTypeAll(System.Type)", Il2CppArray*,
+               resources_find_objects_of_type_all, (Il2CppReflectionType* type)) {
+     Il2CppClass* k = class_of(type);
+@@ -781,6 +792,12 @@ RADICAL_ICALL("UnityEngine.Object::FindObjectsOfType(System.Type,System.Boolean)
+     return object_find_objects_by_type(type, include_inactive ? 1 : 0, 1);
+ }
+ 
++// Unity 2019.4: active objects only.
++RADICAL_ICALL("UnityEngine.Object::FindObjectsOfType(System.Type)", Il2CppArray*, object_find_objects_of_type_2019,
++              (Il2CppReflectionType* type)) {
++    return object_find_objects_by_type(type, 0, 1);
++}
++
+ RADICAL_ICALL("UnityEngine.Object::ForceLoadFromInstanceID_Injected(System.Int32)", intptr_t, object_force_load,
+               (int32_t instance_id)) {
+     return instance_id ? managed::return_object(find_object(instance_id)) : 0;
+@@ -832,6 +849,15 @@ RADICAL_ICALL("UnityEngine.TextAsset::get_bytes_Injected(System.IntPtr)", Il2Cpp
+ 
+ RADICAL_DIRECT_GET("UnityEngine.TextAsset::get_bytes()", Il2CppArray*, text_asset_bytes_direct, text_asset_get_bytes)
+ 
++// Unity 2019.4 decodes the text natively (later versions do it in C#, from the bytes): UTF-8, without its mark.
++RADICAL_ICALL("UnityEngine.TextAsset::get_text()", Il2CppString*, text_asset_get_text_2019, (Il2CppObject* self)) {
++    auto* t = object_cast<TextAsset>(managed::cached_ptr(self));
++    std::string s(t ? t->byte_size() : 0, '\0');
++    if (!s.empty() && !t->read_bytes(&s[0], s.size())) s.clear();
++    if (s.compare(0, 3, "\xEF\xBB\xBF") == 0) s.erase(0, 3);
++    return il2cpp::il2cpp_string_new_len(s.data(), uint32_t(s.size()));
++}
++
+ RADICAL_ICALL("UnityEngine.TextAsset::Internal_CreateInstance_Injected(UnityEngine.TextAsset,UnityEngine.Bindings.ManagedSpanWrapper&)",
+               void, text_asset_create, (Il2CppObject* self, ManagedSpanWrapper* text)) {
+     auto* t = new TextAsset();
+diff --git a/runtime/bindings/shader.cpp b/runtime/bindings/shader.cpp
+index 813c2fb5..ddce4a7e 100644
+--- a/runtime/bindings/shader.cpp
++++ b/runtime/bindings/shader.cpp
+@@ -263,6 +263,11 @@ RADICAL_ICALL("UnityEngine.ResourcesAPIInternal::FindShaderByName_Injected(Unity
+     return managed::return_object(lookup_shader(managed::to_utf8(name)));
+ }
+ 
++// Unity 2019.4.
++RADICAL_ICALL("UnityEngine.Shader::Find(System.String)", Il2CppObject*, shader_find_2019, (Il2CppString* name)) {
++    return managed::wrapper_of(lookup_shader(managed::to_utf8(name)));
++}
++
+ RADICAL_ICALL("UnityEngine.ResourcesAPIInternal::FindShaderByName(System.String)", Il2CppObject*,
+               resources_find_shader_by_name_direct, (Il2CppString* name)) {
+     return managed::wrapper_of(lookup_shader(managed::to_utf8(name)));
+diff --git a/runtime/bindings/texture.cpp b/runtime/bindings/texture.cpp
+index b0425856..43a35d73 100644
+--- a/runtime/bindings/texture.cpp
++++ b/runtime/bindings/texture.cpp
+@@ -332,6 +332,16 @@ RADICAL_ICALL("UnityEngine.Texture2D::ReinitializeWithTextureFormatImpl_Injected
+     return true;
+ }
+ 
++// Unity 2019.4's names.
++RADICAL_ICALL("UnityEngine.Texture2D::ResizeImpl(System.Int32,System.Int32)", bool, texture2d_resize_2019,
++              (Il2CppObject* self, int32_t w, int32_t h)) {
++    return texture2d_reinitialize(managed::cached_ptr(self), w, h);
++}
++RADICAL_ICALL("UnityEngine.Texture2D::ResizeWithFormatImpl(System.Int32,System.Int32,UnityEngine.TextureFormat,System.Boolean)",
++              bool, texture2d_resize_format_2019, (Il2CppObject* self, int32_t w, int32_t h, int32_t format, bool mips)) {
++    return texture2d_reinitialize_format(managed::cached_ptr(self), w, h, format, mips);
++}
++
+ RADICAL_ICALL("UnityEngine.Texture2D::get_isReadable_Injected(System.IntPtr)", bool, texture2d_get_is_readable, (intptr_t self)) {
+     auto* t = object_cast<Texture2D>(self);
+     return t && t->is_readable();
+diff --git a/runtime/bindings/touch_keyboard.cpp b/runtime/bindings/touch_keyboard.cpp
+new file mode 100644
+index 00000000..40abe964
+--- /dev/null
++++ b/runtime/bindings/touch_keyboard.cpp
+@@ -0,0 +1,142 @@
++// UnityEngine.TouchScreenKeyboard (2019.4): the system's on-screen keyboard (input/soft_keyboard.h). While it is open
++// its text is the one it began with; a text field gets the typed one with the status Done.
++#include <cstdint>
++#include <string>
++
++#include "bindings/marshal.h"
++#include "input/soft_keyboard.h"
++#include "scripting/icalls.h"
++#include "scripting/managed.h"
++
++using namespace radical;
++
++namespace {
++
++struct Arguments {  // UnityEngine.TouchScreenKeyboard_InternalConstructorHelperArguments
++    uint32_t keyboard_type, autocorrection, multiline, secure, alert;
++    int32_t character_limit;
++};
++
++enum : int32_t { kVisible = 0, kDone = 1, kCanceled = 2 };
++
++struct Keyboard {
++    std::u16string text;
++    int32_t status = kCanceled;
++    int32_t limit = 0;
++};
++
++Keyboard* g_shown = nullptr;  // the one the system's keyboard belongs to
++bool g_hide_input = false;
++
++std::u16string text_of(Il2CppString* s) {
++    return s ? std::u16string(reinterpret_cast<const char16_t*>(il2cpp::il2cpp_string_chars(s)), size_t(il2cpp::il2cpp_string_length(s)))
++             : std::u16string();
++}
++
++void refresh(Keyboard* k) {
++    if (!k || k != g_shown) return;
++    const auto state = input::soft_keyboard_state();
++    if (state == input::SoftKeyboard::Open) return;
++    k->status = state == input::SoftKeyboard::Done ? kDone : kCanceled;
++    if (k->status == kDone) k->text = input::soft_keyboard_text();
++    g_shown = nullptr;
++}
++
++Keyboard* native(Il2CppObject* self) {
++    void* p = nullptr;
++    if (self) managed::instance_field(self, "m_Ptr", &p);
++    refresh(static_cast<Keyboard*>(p));
++    return static_cast<Keyboard*>(p);
++}
++
++}  // namespace
++
++RADICAL_ICALL("UnityEngine.TouchScreenKeyboard::TouchScreenKeyboard_InternalConstructorHelper(UnityEngine.TouchScreenKeyboard_"
++              "InternalConstructorHelperArguments&,System.String,System.String)",
++              void*, touch_keyboard_create, (Arguments* a, Il2CppString* text, Il2CppString* placeholder)) {
++    auto* k = new Keyboard;
++    k->text = text_of(text);
++    k->limit = a->character_limit;
++    if (input::soft_keyboard_open(k->text, text_of(placeholder), k->limit, a->secure != 0)) {
++        k->status = kVisible;
++        g_shown = k;
++    }
++    return k;
++}
++
++RADICAL_ICALL("UnityEngine.TouchScreenKeyboard::Internal_Destroy(System.IntPtr)", void, touch_keyboard_destroy, (void* p)) {
++    if (p && p == g_shown) {
++        input::soft_keyboard_cancel();
++        g_shown = nullptr;
++    }
++    delete static_cast<Keyboard*>(p);
++}
++
++RADICAL_ICALL("UnityEngine.TouchScreenKeyboard::get_text()", Il2CppString*, touch_keyboard_text, (Il2CppObject* self)) {
++    const Keyboard* k = native(self);
++    return il2cpp::il2cpp_string_new_utf16(k ? reinterpret_cast<const Il2CppChar*>(k->text.data()) : nullptr, k ? int32_t(k->text.size()) : 0);
++}
++
++RADICAL_ICALL("UnityEngine.TouchScreenKeyboard::set_text(System.String)", void, touch_keyboard_set_text,
++              (Il2CppObject* self, Il2CppString* text)) {
++    if (Keyboard* k = native(self)) k->text = text_of(text);
++}
++
++RADICAL_ICALL("UnityEngine.TouchScreenKeyboard::get_active()", bool, touch_keyboard_active, (Il2CppObject* self)) {
++    const Keyboard* k = native(self);
++    return k && k->status == kVisible;
++}
++
++RADICAL_ICALL("UnityEngine.TouchScreenKeyboard::set_active(System.Boolean)", void, touch_keyboard_set_active,
++              (Il2CppObject* self, bool on)) {
++    Keyboard* k = native(self);
++    if (!k || on == (k->status == kVisible)) return;
++    if (!on) {
++        input::soft_keyboard_cancel();
++        refresh(k);
++    } else if (input::soft_keyboard_open(k->text, {}, k->limit, false)) {
++        k->status = kVisible;
++        g_shown = k;
++    }
++}
++
++RADICAL_ICALL("UnityEngine.TouchScreenKeyboard::get_status()", int32_t, touch_keyboard_status, (Il2CppObject* self)) {
++    const Keyboard* k = native(self);
++    return k ? k->status : int32_t(kCanceled);
++}
++
++RADICAL_ICALL("UnityEngine.TouchScreenKeyboard::GetDone(System.IntPtr)", bool, touch_keyboard_done, (void* p)) {
++    refresh(static_cast<Keyboard*>(p));
++    return p && static_cast<Keyboard*>(p)->status != kVisible;
++}
++
++RADICAL_ICALL("UnityEngine.TouchScreenKeyboard::GetWasCanceled(System.IntPtr)", bool, touch_keyboard_canceled, (void* p)) {
++    refresh(static_cast<Keyboard*>(p));
++    return p && static_cast<Keyboard*>(p)->status == kCanceled;
++}
++
++RADICAL_ICALL("UnityEngine.TouchScreenKeyboard::get_characterLimit()", int32_t, touch_keyboard_limit, (Il2CppObject* self)) {
++    const Keyboard* k = native(self);
++    return k ? k->limit : 0;
++}
++
++RADICAL_ICALL("UnityEngine.TouchScreenKeyboard::set_characterLimit(System.Int32)", void, touch_keyboard_set_limit,
++              (Il2CppObject* self, int32_t limit)) {
++    if (Keyboard* k = native(self)) k->limit = limit;
++}
++
++RADICAL_ICALL("UnityEngine.TouchScreenKeyboard::get_hideInput()", bool, touch_keyboard_hide_input, ()) { return g_hide_input; }
++RADICAL_ICALL("UnityEngine.TouchScreenKeyboard::set_hideInput(System.Boolean)", void, touch_keyboard_set_hide_input, (bool on)) {
++    g_hide_input = on;
++}
++
++// The system's keyboard keeps its own caret.
++RADICAL_ICALL("UnityEngine.TouchScreenKeyboard::get_canGetSelection()", bool, touch_keyboard_can_get, (Il2CppObject*)) { return false; }
++RADICAL_ICALL("UnityEngine.TouchScreenKeyboard::get_canSetSelection()", bool, touch_keyboard_can_set, (Il2CppObject*)) { return false; }
++RADICAL_ICALL("UnityEngine.TouchScreenKeyboard::GetSelection(System.Int32&,System.Int32&)", void, touch_keyboard_selection,
++              (int32_t* start, int32_t* length)) {
++    *start = g_shown ? int32_t(g_shown->text.size()) : 0;
++    *length = 0;
++}
++RADICAL_ICALL("UnityEngine.TouchScreenKeyboard::SetSelection(System.Int32,System.Int32)", void, touch_keyboard_set_selection,
++              (int32_t, int32_t)) {}
+diff --git a/runtime/bindings/ui.cpp b/runtime/bindings/ui.cpp
+index 25ad6709..66a3a775 100644
+--- a/runtime/bindings/ui.cpp
++++ b/runtime/bindings/ui.cpp
+@@ -504,6 +504,16 @@ RADICAL_ICALL("UnityEngine.CanvasRenderer::set_cullTransparentMesh_Injected(Syst
+     if (auto* cr = object_cast<CanvasRenderer>(self)) cr->set_cull_transparent_mesh(v);
+ }
+ 
++// Unity 2019.4 passes the object itself.
++RADICAL_ICALL("UnityEngine.CanvasRenderer::get_cullTransparentMesh()", bool, cr_get_cull_transparent_2019,
++              (Il2CppObject* self)) {
++    return cr_get_cull_transparent(managed::cached_ptr(self));
++}
++RADICAL_ICALL("UnityEngine.CanvasRenderer::set_cullTransparentMesh(System.Boolean)", void, cr_set_cull_transparent_2019,
++              (Il2CppObject* self, bool v)) {
++    cr_set_cull_transparent(managed::cached_ptr(self), v);
++}
++
+ RADICAL_ICALL("UnityEngine.CanvasRenderer::get_hasRectClipping_Injected(System.IntPtr)", bool, cr_get_has_rect_clipping,
+               (intptr_t self)) {
+     auto* cr = object_cast<CanvasRenderer>(self);
+diff --git a/runtime/dn2cpp/dn2cpp_vita.cmake b/runtime/dn2cpp/dn2cpp_vita.cmake
+index bc07b8e7..5da5b532 100644
+--- a/runtime/dn2cpp/dn2cpp_vita.cmake
++++ b/runtime/dn2cpp/dn2cpp_vita.cmake
+@@ -104,7 +104,7 @@ add_library(dn2cpp_vita_runtime STATIC
+   ${_DN_INTRINSIC_SRCS}
+   ${_DN_ZLIB_SRCS}
+   "${_RAD_DN}/dn2cpp_pal_vita.cpp"
+-  "${_RAD_DN}/dn2cpp_win32_vita_shim.cpp"
++  "${_RAD_DN}/dn2cpp_win32_vita_shim.cpp" "${_RAD_DN}/dn2cpp_openssl_aes.cpp"
+   "${_RAD_DN}/dn2cpp_radical.cpp"
+   "${_RAD_DN}/dn2cpp_nrbf.cpp"
+ )
+diff --git a/runtime/dn2cpp/dn2cpp_win32_vita_shim.cpp b/runtime/dn2cpp/dn2cpp_win32_vita_shim.cpp
+index c3471378..5376c573 100644
+--- a/runtime/dn2cpp/dn2cpp_win32_vita_shim.cpp
++++ b/runtime/dn2cpp/dn2cpp_win32_vita_shim.cpp
+@@ -45,6 +45,27 @@ extern "C" const uint16_t* radical_dn2cpp_get_command_line_utf16() __attribute__
+ #define RADICAL_CONSOLE_IO 1
+ #endif
+ 
++// dn2cpp_openssl_aes.cpp
++extern "C" {
++const void* CryptoNative_EvpAes128Ecb(void);
++const void* CryptoNative_EvpAes128Cbc(void);
++const void* CryptoNative_EvpAes128Cfb8(void);
++const void* CryptoNative_EvpAes128Cfb128(void);
++const void* CryptoNative_EvpAes192Ecb(void);
++const void* CryptoNative_EvpAes192Cbc(void);
++const void* CryptoNative_EvpAes192Cfb8(void);
++const void* CryptoNative_EvpAes192Cfb128(void);
++const void* CryptoNative_EvpAes256Ecb(void);
++const void* CryptoNative_EvpAes256Cbc(void);
++const void* CryptoNative_EvpAes256Cfb8(void);
++const void* CryptoNative_EvpAes256Cfb128(void);
++void* CryptoNative_EvpCipherCreate2(const void* type, const uint8_t* key, int32_t key_bits, const uint8_t* iv, int32_t enc);
++int32_t CryptoNative_EvpCipherCtxSetPadding(void* ctx, int32_t padding);
++int32_t CryptoNative_EvpCipherUpdate(void* ctx, uint8_t* out, int32_t* outl, const uint8_t* in, int32_t inl);
++int32_t CryptoNative_EvpCipherFinalEx(void* ctx, uint8_t* out, int32_t* outl);
++void CryptoNative_EvpCipherDestroy(void* ctx);
++}
++
+ namespace {
+ 
+ #ifdef __vita__
+@@ -726,12 +747,25 @@ uint32_t finish_iosb(void* io_status_block, uint32_t status, intptr_t informatio
+     return status;
+ }
+ 
++enum class BCryptChain : uint8_t { Cbc, Ecb, Cfb };
++
+ struct BCryptAlgHandle {
+     BCryptHashAlg alg = BCryptHashAlg::None;
+     bool hmac = false;
+     bool reusable = false;
++    bool aes = false;
++    BCryptChain chain = BCryptChain::Cbc;  // Windows' default
++    int32_t feedback = 1;                  // CFB: bytes per step (MessageBlockLength), 1 or 16
++};
++
++struct BCryptAesKey {
++    uint8_t key[32]{};
++    int32_t len = 0;
++    BCryptChain chain = BCryptChain::Cbc;
++    int32_t feedback = 1;
+ };
+ 
++constexpr intptr_t kBCryptKeyHandleBase = 0x7B000000;
+ constexpr intptr_t kBCryptAlgHandleBase = 0x7D000000;
+ constexpr intptr_t kBCryptHashHandleBase = 0x7C000000;
+ constexpr int32_t kBCryptAlgHmacFlag = 0x00000008;
+@@ -740,6 +774,8 @@ constexpr int32_t kBCryptHashReusableFlag = 0x00000020;
+ radical::platform::Mutex g_bcrypt_mu;
+ std::unordered_map<intptr_t, BCryptAlgHandle> g_bcrypt_algs;
+ std::unordered_map<intptr_t, std::shared_ptr<BCryptHashContext>> g_bcrypt_hashes;
++std::unordered_map<intptr_t, BCryptAesKey> g_bcrypt_keys;
++intptr_t g_next_bcrypt_key = 1;
+ intptr_t g_next_bcrypt_alg = 1;
+ intptr_t g_next_bcrypt_hash = 1;
+ 
+@@ -785,6 +821,59 @@ std::shared_ptr<BCryptHashContext> find_bcrypt_hash(intptr_t handle) {
+     return (it != g_bcrypt_hashes.end()) ? it->second : nullptr;
+ }
+ 
++const void* aes_cipher(const BCryptAesKey& k) {
++    const int s = k.len == 16 ? 0 : k.len == 24 ? 1 : 2;
++    using Get = const void* (*)();
++    static constexpr Get kEcb[] = {CryptoNative_EvpAes128Ecb, CryptoNative_EvpAes192Ecb, CryptoNative_EvpAes256Ecb};
++    static constexpr Get kCbc[] = {CryptoNative_EvpAes128Cbc, CryptoNative_EvpAes192Cbc, CryptoNative_EvpAes256Cbc};
++    static constexpr Get kCfb8[] = {CryptoNative_EvpAes128Cfb8, CryptoNative_EvpAes192Cfb8, CryptoNative_EvpAes256Cfb8};
++    static constexpr Get kCfb128[] = {CryptoNative_EvpAes128Cfb128, CryptoNative_EvpAes192Cfb128,
++                                      CryptoNative_EvpAes256Cfb128};
++    switch (k.chain) {
++        case BCryptChain::Ecb: return kEcb[s]();
++        case BCryptChain::Cbc: return kCbc[s]();
++        default: return k.feedback == 16 ? kCfb128[s]() : kCfb8[s]();
++    }
++}
++
++// Whole blocks through dn2cpp_openssl_aes.cpp. As on Windows, `iv` is moved on, so the next call continues the stream.
++uint32_t bcrypt_aes(intptr_t handle, const void* input, int32_t input_len, void* iv, int32_t iv_len, void* output,
++                    int32_t output_len, void* result_len, bool encrypt) {
++    if (!result_len || input_len < 0 || output_len < 0 || (input_len > 0 && !input)) return kStatusInvalidParam;
++    *static_cast<int32_t*>(result_len) = 0;
++    BCryptAesKey k;
++    {
++        std::lock_guard<radical::platform::Mutex> lk(g_bcrypt_mu);
++        auto it = g_bcrypt_keys.find(handle);
++        if (it == g_bcrypt_keys.end()) return kStatusInvalidHandle;
++        k = it->second;
++    }
++    const bool ecb = k.chain == BCryptChain::Ecb;
++    if (!ecb && (!iv || iv_len != 16)) return kStatusInvalidParam;
++    if ((k.chain != BCryptChain::Cfb || k.feedback == 16) && input_len % 16 != 0) return kStatusInvalidBufferSize;
++    *static_cast<int32_t*>(result_len) = input_len;
++    if (!output) return kStatusSuccess;  // asked for the size only
++    if (output_len < input_len) return kStatusBufferTooSmall;
++    if (input_len == 0) return kStatusSuccess;
++    // The next IV is the last 16 bytes of the old one followed by the ciphertext; the input may be overwritten in place.
++    uint8_t next[32];
++    const size_t n = static_cast<size_t>(input_len), tail = n < 16 ? n : 16;
++    if (!ecb) std::memcpy(next, iv, 16);
++    if (!encrypt) std::memcpy(next + 16, static_cast<const uint8_t*>(input) + n - tail, tail);
++    void* ctx = CryptoNative_EvpCipherCreate2(aes_cipher(k), k.key, k.len * 8, static_cast<const uint8_t*>(iv), encrypt);
++    if (!ctx) return kStatusInvalidParam;
++    CryptoNative_EvpCipherCtxSetPadding(ctx, 0);
++    int32_t done = 0, last = 0;
++    auto* out = static_cast<uint8_t*>(output);
++    const bool ok = CryptoNative_EvpCipherUpdate(ctx, out, &done, static_cast<const uint8_t*>(input), input_len) &&
++                    CryptoNative_EvpCipherFinalEx(ctx, out + done, &last) && done + last == input_len;
++    CryptoNative_EvpCipherDestroy(ctx);
++    if (!ok) return kStatusInvalidParam;
++    if (encrypt) std::memcpy(next + 16, out + n - tail, tail);
++    if (!ecb) std::memcpy(iv, next + tail, 16);
++    return kStatusSuccess;
++}
++
+ }  // namespace
+ 
+ #ifdef RADICAL_WIN32_SHIM_HOST_TEST
+@@ -2040,9 +2129,10 @@ uint32_t BCryptOpenAlgorithmProvider(void* algorithm, void* alg_id, void* impl,
+     if (utf16_iequals_ascii(alg_id, "MD5")) alg = BCryptHashAlg::Md5;
+     else if (utf16_iequals_ascii(alg_id, "SHA1")) alg = BCryptHashAlg::Sha1;
+     else if (utf16_iequals_ascii(alg_id, "SHA256")) alg = BCryptHashAlg::Sha256;
+-    else return kStatusNotSupported;
++    else if (!utf16_iequals_ascii(alg_id, "AES")) return kStatusNotSupported;
+ 
+     BCryptAlgHandle entry{};
++    entry.aes = alg == BCryptHashAlg::None;
+     entry.alg = alg;
+     entry.hmac = (flags & kBCryptAlgHmacFlag) != 0;
+     entry.reusable = (flags & kBCryptHashReusableFlag) != 0;
+@@ -2062,61 +2152,82 @@ uint32_t BCryptCloseAlgorithmProvider(intptr_t algorithm, int32_t flags) {
+ }
+ 
+ uint32_t BCryptSetProperty(intptr_t obj, void* prop, void* input, int32_t input_len, int32_t flags) {
+-    (void)obj;
+-    (void)prop;
+-    (void)input;
+-    (void)input_len;
+     (void)flags;
++    if (!prop || !input || input_len < 0) return kStatusInvalidParam;
++    std::lock_guard<radical::platform::Mutex> lk(g_bcrypt_mu);
++    BCryptChain* chain = nullptr;
++    int32_t* feedback = nullptr;
++    if (auto a = g_bcrypt_algs.find(obj); a != g_bcrypt_algs.end() && a->second.aes) {
++        chain = &a->second.chain;
++        feedback = &a->second.feedback;
++    } else if (auto k = g_bcrypt_keys.find(obj); k != g_bcrypt_keys.end()) {
++        chain = &k->second.chain;
++        feedback = &k->second.feedback;
++    } else {
++        return kStatusNotSupported;
++    }
++    if (utf16_iequals_ascii(prop, "ChainingMode")) {
++        if (utf16_iequals_ascii(input, "ChainingModeCBC")) *chain = BCryptChain::Cbc;
++        else if (utf16_iequals_ascii(input, "ChainingModeECB")) *chain = BCryptChain::Ecb;
++        else if (utf16_iequals_ascii(input, "ChainingModeCFB")) *chain = BCryptChain::Cfb;
++        else return kStatusNotSupported;
++        return kStatusSuccess;
++    }
++    if (utf16_iequals_ascii(prop, "MessageBlockLength") && input_len == 4) {
++        int32_t v = 0;
++        std::memcpy(&v, input, 4);
++        if (v != 1 && v != 16) return kStatusNotSupported;
++        *feedback = v;
++        return kStatusSuccess;
++    }
+     return kStatusNotSupported;
+ }
+ 
+ uint32_t BCryptImportKey(intptr_t algorithm, intptr_t import_key, void* blob_type, void* key_handle,
+                          intptr_t key_object, int32_t key_object_len, void* input, int32_t input_len, int32_t flags) {
+-    (void)algorithm;
+     (void)import_key;
+-    (void)blob_type;
+     (void)key_object;
+     (void)key_object_len;
+-    (void)input;
+-    (void)input_len;
+     (void)flags;
+-    if (key_handle) *static_cast<intptr_t*>(key_handle) = 0;
+-    return kStatusNotSupported;
++    if (!key_handle) return kStatusInvalidParam;
++    *static_cast<intptr_t*>(key_handle) = 0;
++    if (!input || !utf16_iequals_ascii(blob_type, "KeyDataBlob")) return kStatusNotSupported;
++    BCryptAlgHandle alg{};
++    if (!resolve_bcrypt_alg(static_cast<uintptr_t>(algorithm), alg)) return kStatusInvalidHandle;
++    if (!alg.aes) return kStatusNotSupported;
++    uint32_t head[3];  // BCRYPT_KEY_DATA_BLOB_HEADER: magic "KDBM", version 1, the key's length; the key follows
++    if (input_len < 12) return kStatusInvalidParam;
++    std::memcpy(head, input, 12);
++    if (head[0] != 0x4d42444bu || head[1] != 1 || (head[2] != 16 && head[2] != 24 && head[2] != 32) ||
++        static_cast<uint32_t>(input_len) < 12 + head[2])
++        return kStatusInvalidParam;
++    BCryptAesKey k;
++    k.len = static_cast<int32_t>(head[2]);
++    k.chain = alg.chain;
++    k.feedback = alg.feedback;
++    std::memcpy(k.key, static_cast<const uint8_t*>(input) + 12, head[2]);
++    std::lock_guard<radical::platform::Mutex> lk(g_bcrypt_mu);
++    const intptr_t h = kBCryptKeyHandleBase + (g_next_bcrypt_key++);
++    g_bcrypt_keys[h] = k;
++    *static_cast<intptr_t*>(key_handle) = h;
++    return kStatusSuccess;
+ }
+ 
+ uint32_t BCryptDestroyKey(intptr_t key) {
+-    (void)key;
+-    return kStatusSuccess;
++    std::lock_guard<radical::platform::Mutex> lk(g_bcrypt_mu);
++    return g_bcrypt_keys.erase(key) ? kStatusSuccess : kStatusInvalidHandle;
+ }
+ 
+ uint32_t BCryptEncrypt(intptr_t key, void* input, int32_t input_len, intptr_t padding_info, void* iv, int32_t iv_len,
+                        void* output, int32_t output_len, void* result_len, int32_t flags) {
+-    (void)key;
+-    (void)input;
+-    (void)input_len;
+-    (void)padding_info;
+-    (void)iv;
+-    (void)iv_len;
+-    (void)output;
+-    (void)output_len;
+-    (void)result_len;
+-    (void)flags;
+-    return kStatusNotSupported;
++    if (padding_info || flags) return kStatusNotSupported;  // whole blocks only: .NET pads by itself
++    return bcrypt_aes(key, input, input_len, iv, iv_len, output, output_len, result_len, true);
+ }
+ 
+ uint32_t BCryptDecrypt(intptr_t key, void* input, int32_t input_len, intptr_t padding_info, void* iv, int32_t iv_len,
+                        void* output, int32_t output_len, void* result_len, int32_t flags) {
+-    (void)key;
+-    (void)input;
+-    (void)input_len;
+-    (void)padding_info;
+-    (void)iv;
+-    (void)iv_len;
+-    (void)output;
+-    (void)output_len;
+-    (void)result_len;
+-    (void)flags;
+-    return kStatusNotSupported;
++    if (padding_info || flags) return kStatusNotSupported;  // whole blocks only: .NET pads by itself
++    return bcrypt_aes(key, input, input_len, iv, iv_len, output, output_len, result_len, false);
+ }
+ 
+ uint32_t BCryptCreateHash(intptr_t algorithm, void* hash_handle, intptr_t hash_object, int32_t hash_object_len,
+@@ -2126,7 +2237,7 @@ uint32_t BCryptCreateHash(intptr_t algorithm, void* hash_handle, intptr_t hash_o
+     if (!hash_handle || secret_len < 0 || (secret_len > 0 && !secret)) return kStatusInvalidParam;
+     *static_cast<intptr_t*>(hash_handle) = 0;
+     BCryptAlgHandle alg{};
+-    if (!resolve_bcrypt_alg(static_cast<uintptr_t>(algorithm), alg)) return kStatusInvalidHandle;
++    if (!resolve_bcrypt_alg(static_cast<uintptr_t>(algorithm), alg) || alg.aes) return kStatusInvalidHandle;
+     const bool is_hmac = alg.hmac || (secret != nullptr && secret_len > 0);
+     const bool is_reusable = alg.reusable || ((flags & kBCryptHashReusableFlag) != 0);
+     auto ctx = std::make_shared<BCryptHashContext>();
+diff --git a/runtime/dn2cpp/win32_shim_logic.h b/runtime/dn2cpp/win32_shim_logic.h
+index dbc2b7ae..8962433f 100644
+--- a/runtime/dn2cpp/win32_shim_logic.h
++++ b/runtime/dn2cpp/win32_shim_logic.h
+@@ -76,6 +76,7 @@ constexpr uint32_t kStatusNotSupported = 0xC00000BBu;
+ constexpr uint32_t kStatusDirectoryNotEmpty = 0xC0000101u;
+ constexpr uint32_t kStatusNotADirectory = 0xC0000103u;
+ constexpr uint32_t kStatusCannotDelete = 0xC0000121u;
++constexpr uint32_t kStatusInvalidBufferSize = 0xC0000206u;
+ 
+ constexpr uint32_t kMoveFileReplaceExisting = 0x1u;
+ 
+diff --git a/runtime/input/input.cmake b/runtime/input/input.cmake
+index 1286ae37..18231b64 100644
+--- a/runtime/input/input.cmake
++++ b/runtime/input/input.cmake
+@@ -5,9 +5,11 @@
+ target_sources(radical_runtime PRIVATE
+   runtime/input/input.cpp
+   runtime/input/script.cpp
++  runtime/input/soft_keyboard.cpp
+   runtime/player/screen.cpp
+   runtime/player/timing.cpp
+   runtime/bindings/input.cpp
++  runtime/bindings/touch_keyboard.cpp
+   runtime/bindings/screen.cpp
+ )
+ if(WIN32)
+diff --git a/runtime/input/input.cpp b/runtime/input/input.cpp
+index 236d4da3..5a224916 100644
+--- a/runtime/input/input.cpp
++++ b/runtime/input/input.cpp
+@@ -285,6 +285,7 @@ float clamp01(float v) {
+ // Latched.
+ Snapshot g_cur;
+ std::u16string g_input_string;
++uint64_t g_latch_count = 0;
+ std::vector<std::string> g_joystick_names;
+ float g_frame_dt = 0;
+ 
+@@ -640,6 +641,7 @@ void begin_frame(int frame, float dt) {
+     s.scroll_x = g_scroll_x;
+     s.scroll_y = g_scroll_y;
+     g_scroll_x = g_scroll_y = 0;
++    g_latch_count++;
+     g_input_string = g_text;
+     g_text.clear();
+     g_frame_dt = dt;
+@@ -666,6 +668,7 @@ bool any_key_down() {
+ }
+ 
+ const std::u16string& input_string() { return g_input_string; }
++uint64_t latch_count() { return g_latch_count; }
+ 
+ bool get_mouse_button(int b) { return b >= 0 && b <= 6 && get_key(key::Mouse0 + b); }
+ bool get_mouse_button_down(int b) { return b >= 0 && b <= 6 && get_key_down(key::Mouse0 + b); }
+diff --git a/runtime/input/input.h b/runtime/input/input.h
+index 817777d7..f00c51a2 100644
+--- a/runtime/input/input.h
++++ b/runtime/input/input.h
+@@ -90,6 +90,7 @@ bool get_key_up(int keycode);
+ bool any_key();
+ bool any_key_down();
+ const std::u16string& input_string();
++uint64_t latch_count();  // grows by one with every latch
+ bool get_mouse_button(int button);
+ bool get_mouse_button_down(int button);
+ bool get_mouse_button_up(int button);
+diff --git a/runtime/input/input_vita.cpp b/runtime/input/input_vita.cpp
+index 9cff4aec..01974f5b 100644
+--- a/runtime/input/input_vita.cpp
++++ b/runtime/input/input_vita.cpp
+@@ -6,6 +6,11 @@
+ //            8 D-pad up, 9 right, 10 down, 11 left
+ //   axes     0, 1 left stick (x right, y down); 3, 4 right stick; 5, 6 the D-pad (x right, y up)
+ //
++// RADICAL_VITA_PAD=xbox gives joystick 1 the name "Controller (XBOX One For Windows)" and that pad's layout, for games
++// whose input library knows pads by their name: buttons 0 A (Cross), 1 B (Circle), 2 X (Square), 3 Y (Triangle), 4 LB
++// (L), 5 RB (R), 6 View (Select), 7 Menu (Start), 8 the left stick's click (Select too: the Vita's sticks don't click);
++// axes 0, 1 left stick, 3, 4 right stick, 5, 6 the D-pad. The triggers (axes 2, 8, 9) stay at rest.
++//
+ // The front panel is Unity's touch screen (960x544 pixels, origin bottom-left): each contact,
+ // by its SceTouchReport id, is a finger in Input.touches. The mouse is simulated from touches as
+ // Unity does (input.h: touch_contact).
+@@ -18,11 +23,14 @@
+ 
+ #include <algorithm>
+ #include <cmath>
++#include <cstdlib>
++#include <string_view>
+ #include <utility>
+ 
+ #include "core/log.h"
+ #include "input/devices.h"
+ #include "input/input.h"
++#include "input/soft_keyboard.h"
+ 
+ namespace radical::input {
+ 
+@@ -72,6 +80,13 @@ float stick(uint8_t v) {
+     return f < -1 ? -1.0f : f > 1 ? 1.0f : f;
+ }
+ 
++bool xbox_pad() {
++    static const bool on = [] { const char* e = std::getenv("RADICAL_VITA_PAD"); return e && std::string_view(e) == "xbox"; }();
++    return on;
++}
++
++const char* pad_name() { return xbox_pad() ? "Controller (XBOX One For Windows)" : "PS Vita"; }
++
+ bool valid_panel_bounds(const SceTouchPanelInfo& p) {
+     return int(p.maxAaX) > int(p.minAaX) && int(p.maxAaY) > int(p.minAaY);
+ }
+@@ -114,7 +129,7 @@ void start_devices() {
+ }
+ 
+ void platform_init() {
+-    joystick_connect(1, "PS Vita");
++    joystick_connect(1, pad_name());
+     mouse_present(true);
+     set_touch_supported(true);
+     if (script_active()) {
+@@ -136,21 +151,32 @@ void platform_init() {
+ }
+ 
+ void platform_script_ended() {
+-    joystick_connect(1, "PS Vita");  // if the script named joystick 1 otherwise, `end` disconnected it
++    joystick_connect(1, pad_name());  // if the script named joystick 1 otherwise, `end` disconnected it
+     if (!g_ready) start_devices();
+     else set_back_touch_supported(g_back_ready);
+ }
+ 
+ void platform_poll(int) {
++    soft_keyboard_update();
+     if (!g_ready) return;
+     SceCtrlData pad{};
++    // While the system's keyboard is on screen, and until its last button is let go, nothing is pressed for the game.
++    static bool held_back = false;
++    if (soft_keyboard_on_screen()) held_back = true;
+     if (sceCtrlPeekBufferPositive(0, &pad, 1) >= 0) {
++        if (held_back) {
++            if (!soft_keyboard_on_screen() && !pad.buttons) held_back = false;
++            pad.buttons = 0;
++            pad.lx = pad.ly = pad.rx = pad.ry = 128;
++        }
+         static const std::pair<unsigned, int> buttons[] = {
+             {SCE_CTRL_CROSS, 0}, {SCE_CTRL_CIRCLE, 1}, {SCE_CTRL_SQUARE, 2}, {SCE_CTRL_TRIANGLE, 3},
+             {SCE_CTRL_LTRIGGER, 4}, {SCE_CTRL_RTRIGGER, 5}, {SCE_CTRL_SELECT, 6}, {SCE_CTRL_START, 7},
+             {SCE_CTRL_UP, 8}, {SCE_CTRL_RIGHT, 9}, {SCE_CTRL_DOWN, 10}, {SCE_CTRL_LEFT, 11},
+         };
+-        for (auto& b : buttons) joystick_button(1, b.second, (pad.buttons & b.first) != 0);
++        for (auto& b : buttons)
++            if (b.second < 8 || !xbox_pad()) joystick_button(1, b.second, (pad.buttons & b.first) != 0);
++        if (xbox_pad()) joystick_button(1, 8, (pad.buttons & SCE_CTRL_SELECT) != 0);
+         joystick_axis(1, 0, stick(pad.lx));
+         joystick_axis(1, 1, stick(pad.ly));
+         joystick_axis(1, 3, stick(pad.rx));
+@@ -166,7 +192,7 @@ void platform_poll(int) {
+             h = 1088;
+         }
+         Contact now[SCE_TOUCH_MAX_REPORT];
+-        const unsigned n = std::min<unsigned>(touch.reportNum, SCE_TOUCH_MAX_REPORT);
++        const unsigned n = held_back ? 0 : std::min<unsigned>(touch.reportNum, SCE_TOUCH_MAX_REPORT);
+         for (unsigned i = 0; i < n; i++) {
+             const SceTouchReport& r = touch.report[i];
+             const float x = (float(r.x) - float(g_panel.minAaX)) / w * 960.0f;
+diff --git a/runtime/input/soft_keyboard.cpp b/runtime/input/soft_keyboard.cpp
+new file mode 100644
+index 00000000..30c3ad7b
+--- /dev/null
++++ b/runtime/input/soft_keyboard.cpp
+@@ -0,0 +1,123 @@
++// The system's on-screen keyboard: sceImeDialog on the Vita. The display's present() draws it over the game's frame
++// (gxm::set_common_dialog_active). Elsewhere only RADICAL_KEYBOARD_ANSWER answers.
++#include "input/soft_keyboard.h"
++
++#include <algorithm>
++#include <cstdlib>
++#include <vector>
++
++#include "core/log.h"
++#include "scripting/managed.h"
++
++#ifdef __vita__
++#include <psp2/ime_dialog.h>
++
++#include "gfx/gxm/gxm.h"
++#endif
++
++namespace radical::input {
++namespace {
++
++SoftKeyboard g_state = SoftKeyboard::Closed;
++std::u16string g_result;
++int g_answer_in = 0;  // frames until RADICAL_KEYBOARD_ANSWER is given; 0: not waiting
++size_t g_limit = 0;
++
++#ifdef __vita__
++bool g_dialog = false;  // sceImeDialogInit succeeded and sceImeDialogTerm is still to come
++// The dialog reads and writes these until sceImeDialogTerm.
++std::vector<SceWChar16> g_buffer;
++std::u16string g_initial, g_title;
++#endif
++
++}  // namespace
++
++bool soft_keyboard_open(const std::u16string& text, const std::u16string& title, int limit, bool secure) {
++    if (g_state == SoftKeyboard::Open) return false;
++    g_result = text;
++    if (const char* answer = std::getenv("RADICAL_KEYBOARD_ANSWER"); answer && *answer) {
++        g_limit = limit > 0 ? size_t(limit) : 0;
++        g_answer_in = 30;
++        g_state = SoftKeyboard::Open;
++        return true;
++    }
++#ifdef __vita__
++    if (g_dialog) return false;  // the canceled one is still closing
++    const size_t most = limit > 0 ? std::min<size_t>(size_t(limit), SCE_IME_DIALOG_MAX_TEXT_LENGTH) : 256;
++    g_initial = text.substr(0, most);
++    g_title = title.substr(0, SCE_IME_DIALOG_MAX_TITLE_LENGTH - 1);
++    g_buffer.assign(most + 1, 0);
++    static_assert(sizeof(SceWChar16) == sizeof(char16_t));
++    SceImeDialogParam p;
++    sceImeDialogParamInit(&p);
++    p.type = SCE_IME_TYPE_DEFAULT;
++    p.dialogMode = SCE_IME_DIALOG_DIALOG_MODE_WITH_CANCEL;
++    p.textBoxMode = secure ? SCE_IME_DIALOG_TEXTBOX_MODE_PASSWORD : SCE_IME_DIALOG_TEXTBOX_MODE_WITH_CLEAR;
++    p.title = reinterpret_cast<const SceWChar16*>(g_title.c_str());
++    p.maxTextLength = SceUInt32(most);
++    p.initialText = reinterpret_cast<SceWChar16*>(g_initial.data());
++    p.inputTextBuffer = g_buffer.data();
++    const int r = sceImeDialogInit(&p);
++    if (r < 0) {
++        RWARN("input", "sceImeDialogInit failed: 0x%08x; no on-screen keyboard", unsigned(r));
++        return false;
++    }
++    g_dialog = true;
++    gfx::gxm::set_common_dialog_active(true);
++    g_state = SoftKeyboard::Open;
++    RLOG("input", "on-screen keyboard opened (at most %zu characters)", most);
++    return true;
++#else
++    (void)title;
++    (void)secure;
++    return false;
++#endif
++}
++
++void soft_keyboard_cancel() {
++    if (g_state != SoftKeyboard::Open) return;
++    g_state = SoftKeyboard::Canceled;
++    g_answer_in = 0;
++#ifdef __vita__
++    if (g_dialog) sceImeDialogAbort();  // update() ends it when it has left the screen
++#endif
++}
++
++SoftKeyboard soft_keyboard_state() { return g_state; }
++const std::u16string& soft_keyboard_text() { return g_result; }
++
++void soft_keyboard_update() {
++    if (g_answer_in > 0 && --g_answer_in == 0) {
++        g_result = managed::utf8_to_utf16(std::getenv("RADICAL_KEYBOARD_ANSWER"));
++        if (g_limit && g_result.size() > g_limit) g_result.resize(g_limit);
++        g_state = SoftKeyboard::Done;
++    }
++#ifdef __vita__
++    if (!g_dialog || sceImeDialogGetStatus() != SCE_COMMON_DIALOG_STATUS_FINISHED) return;
++    SceImeDialogResult result{};
++    const int r = sceImeDialogGetResult(&result);
++    sceImeDialogTerm();
++    g_dialog = false;
++    gfx::gxm::set_common_dialog_active(false);
++    if (g_state == SoftKeyboard::Open) {
++        if (r >= 0 && result.button == SCE_IME_DIALOG_BUTTON_ENTER) {
++            g_buffer.back() = 0;
++            g_result = reinterpret_cast<const char16_t*>(g_buffer.data());
++            g_state = SoftKeyboard::Done;
++        } else {
++            g_state = SoftKeyboard::Canceled;
++        }
++    }
++    RLOG("input", "on-screen keyboard closed: %s", g_state == SoftKeyboard::Done ? "done" : "canceled");
++#endif
++}
++
++bool soft_keyboard_on_screen() {
++#ifdef __vita__
++    return g_dialog;
++#else
++    return false;
++#endif
++}
++
++}  // namespace radical::input
+diff --git a/runtime/input/soft_keyboard.h b/runtime/input/soft_keyboard.h
+new file mode 100644
+index 00000000..62560565
+--- /dev/null
++++ b/runtime/input/soft_keyboard.h
+@@ -0,0 +1,18 @@
++// The system's on-screen keyboard, behind UnityEngine.TouchScreenKeyboard (bindings/touch_keyboard.cpp). One at a time.
++#pragma once
++#include <string>
++
++namespace radical::input {
++
++enum class SoftKeyboard { Closed, Open, Done, Canceled };
++
++// Shows the keyboard with `text` in it, at most `limit` characters (0: the system's most). False if it can't be shown.
++// RADICAL_KEYBOARD_ANSWER=<text> gives that text half a second later instead, for runs nobody types in.
++bool soft_keyboard_open(const std::u16string& text, const std::u16string& title, int limit, bool secure);
++void soft_keyboard_cancel();
++SoftKeyboard soft_keyboard_state();
++const std::u16string& soft_keyboard_text();  // the text it began with until Done
++void soft_keyboard_update();                 // once a frame, before the devices are read
++bool soft_keyboard_on_screen();              // the devices are the keyboard's, not the game's
++
++}  // namespace radical::input
+diff --git a/runtime/render/builtin_cg.cpp b/runtime/render/builtin_cg.cpp
+index 334d4f6d..0c2c34c2 100644
+--- a/runtime/render/builtin_cg.cpp
++++ b/runtime/render/builtin_cg.cpp
+@@ -1510,9 +1510,14 @@ float face_dilation(float glyph_scale) {
+     return (_FaceDilate + weight * 0.25) * _ScaleRatioA * 0.5;
+ }
+ 
++#ifdef RADICAL_TMP_PACKED_UV
++void main(float3 position : POSITION, float3 normal : NORMAL, float4 color : COLOR, float2 atlas_uv : TEXCOORD0,
++          float2 packed_uv : TEXCOORD1
++#else
+ void main(float3 position : POSITION, float3 normal : NORMAL, float4 color : COLOR, float4 texcoord0 : TEXCOORD0
+ #ifdef RADICAL_TMP_TEXTURED
+           , float2 texcoord1 : TEXCOORD1
++#endif
+ #endif
+           , out float4 o_position : POSITION, out float4 o_color : COLOR0, out float4 o_uv : TEXCOORD0,
+           out float2 o_sdf : TEXCOORD1, out float4 o_mask : TEXCOORD2
+@@ -1520,6 +1525,10 @@ void main(float3 position : POSITION, float3 normal : NORMAL, float4 color : COL
+           , out float4 o_textures : TEXCOORD3
+ #endif
+           ) {
++#ifdef RADICAL_TMP_PACKED_UV
++    float4 texcoord0 = float4(atlas_uv, 0.0, packed_uv.y);
++    float2 texcoord1 = float2(floor(packed_uv.x / 4096.0), fmod(packed_uv.x, 4096.0)) / 512.0;
++#endif
+     float3 vert = float3(position.xy + float2(_VertexOffsetX, _VertexOffsetY), position.z);
+     float4 clip_pos = object_to_clip(vert);
+     o_position = clip_pos;
+@@ -1829,7 +1838,8 @@ const std::vector<CgProgram>& builtin_cg_programs() {
+         // OneMinusSrcAlpha (the game's shader data), so its colour is not premultiplied.
+         v.push_back(builtin("TextMeshPro/Sprite", ui_vs, std::string("\n#define RADICAL_UI_STRAIGHT 1\n") + kUiFragment));
+ 
+-        const std::string tmp_vs = cat({kObjectToClip, kPixelSize, kTmpProperties, kTmpVertexBody});
++        // Unity 2019's TMP mesh, not Unity 6's: TEXCOORD1 holds both the face UV, packed into one float, and the glyph scale.
++        const std::string tmp_vs = cat({"\n#define RADICAL_TMP_PACKED_UV 1\n", kObjectToClip, kPixelSize, kTmpProperties, kTmpVertexBody});
+         const std::string tmp_fs = cat({kTmpProperties, kTmpFragmentBody});
+         v.push_back(builtin("TextMeshPro/Mobile/Distance Field", tmp_vs, tmp_fs));
+         v.push_back(builtin("TextMeshPro/Mobile/Distance Field SSD", kSsd + tmp_vs, kSsd + tmp_fs));
+diff --git a/runtime/render/texture_subst.cpp b/runtime/render/texture_subst.cpp
+index 7515e041..0ae761f1 100644
+--- a/runtime/render/texture_subst.cpp
++++ b/runtime/render/texture_subst.cpp
+@@ -25,6 +25,7 @@
+ #include "render/renderer.h"
+ #include "render/texture_pack_file.h"
+ #include "render/texture_subst_manifest.h"
++#include "serialize/asset_db.h"
+ #include "serialize/pooled_fs.h"
+ #include "serialize/prefetch.h"
+ #include "core/mutex.h"
+@@ -156,7 +157,8 @@ std::string mismatch(const Texture& t, const std::string& stream_name, const ser
+     const bool streamed = !a.stream_data.empty();
+     if (streamed != (t.data_kind == kStream)) return streamed ? "streamed, the pack's inline" : "inline, the pack's streamed";
+     if (streamed) {
+-        if (a.stream_data.path != stream_name) return "stream " + a.stream_data.path + ", the pack's " + stream_name;
++        // A bundle member's "archive:/CAB-.../CAB-....resS" is listed under the file name it is opened by.
++        if (serialize::AssetDatabase::external_name(a.stream_data.path) != stream_name) return "stream " + a.stream_data.path + ", the pack's " + stream_name;
+         if (a.stream_data.offset != t.data_offset || a.stream_data.size != t.data_size)
+             return "stream range " + std::to_string((unsigned long long)a.stream_data.offset) + "+" +
+                    std::to_string((unsigned long long)a.stream_data.size);
+diff --git a/tests/dn2cpp/win32_vita_shim_test.cpp b/tests/dn2cpp/win32_vita_shim_test.cpp
+index f93d6ea1..c8314ce7 100644
+--- a/tests/dn2cpp/win32_vita_shim_test.cpp
++++ b/tests/dn2cpp/win32_vita_shim_test.cpp
+@@ -41,6 +41,14 @@ uint32_t BCryptCreateHash(intptr_t algorithm, void* hash_handle, intptr_t hash_o
+ uint32_t BCryptHashData(intptr_t hash_handle, void* input, int32_t input_len, int32_t flags);
+ uint32_t BCryptFinishHash(intptr_t hash_handle, void* output, int32_t output_len, int32_t flags);
+ uint32_t BCryptDestroyHash(intptr_t hash_handle);
++uint32_t BCryptSetProperty(intptr_t obj, void* prop, void* input, int32_t input_len, int32_t flags);
++uint32_t BCryptImportKey(intptr_t algorithm, intptr_t import_key, void* blob_type, void* key_handle,
++                         intptr_t key_object, int32_t key_object_len, void* input, int32_t input_len, int32_t flags);
++uint32_t BCryptDestroyKey(intptr_t key);
++uint32_t BCryptEncrypt(intptr_t key, void* input, int32_t input_len, intptr_t padding_info, void* iv, int32_t iv_len,
++                       void* output, int32_t output_len, void* result_len, int32_t flags);
++uint32_t BCryptDecrypt(intptr_t key, void* input, int32_t input_len, intptr_t padding_info, void* iv, int32_t iv_len,
++                       void* output, int32_t output_len, void* result_len, int32_t flags);
+ uint32_t BCryptHash(uintptr_t algorithm, void* secret, int32_t secret_len, void* input, int32_t input_len,
+                     void* output, int32_t output_len);
+ }  // namespace radical_vita_shim_host_test
+@@ -424,6 +432,43 @@ void test_bcrypt_hashing() {
+     expect_eq(shim::BCryptDestroyHash(h), kStatusSuccess, "BCryptDestroyHash");
+     expect_eq(shim::BCryptCloseAlgorithmProvider(alg, 0), kStatusSuccess, "BCryptCloseAlgorithmProvider");
+ 
++    // AES (NIST SP 800-38A F.2.1, F.1.1, F.3.7), a block per call as .NET streams it, then decrypted in place.
++    {
++        struct { uint32_t magic = 0x4d42444bu, version = 1, len = 16; uint8_t key[16] = {0x2b, 0x7e, 0x15, 0x16, 0x28, 0xae,
++                 0xd2, 0xa6, 0xab, 0xf7, 0x15, 0x88, 0x09, 0xcf, 0x4f, 0x3c}; } blob;
++        const uint8_t plain[32] = {0x6b, 0xc1, 0xbe, 0xe2, 0x2e, 0x40, 0x9f, 0x96, 0xe9, 0x3d, 0x7e, 0x11, 0x73, 0x93, 0x17, 0x2a,
++                                   0xae, 0x2d, 0x8a, 0x57, 0x1e, 0x03, 0xac, 0x9c, 0x9e, 0xb7, 0x6f, 0xac, 0x45, 0xaf, 0x8e, 0x51};
++        const uint8_t cbc[32] = {0x76, 0x49, 0xab, 0xac, 0x81, 0x19, 0xb2, 0x46, 0xce, 0xe9, 0x8e, 0x9b, 0x12, 0xe9, 0x19, 0x7d,
++                                 0x50, 0x86, 0xcb, 0x9b, 0x50, 0x72, 0x19, 0xee, 0x95, 0xdb, 0x11, 0x3a, 0x91, 0x76, 0x78, 0xb2};
++        const uint8_t ecb[32] = {0x3a, 0xd7, 0x7b, 0xb4, 0x0d, 0x7a, 0x36, 0x60, 0xa8, 0x9e, 0xca, 0xf3, 0x24, 0x66, 0xef, 0x97,
++                                 0xf5, 0xd3, 0xd5, 0x85, 0x03, 0xb9, 0x69, 0x9d, 0xe7, 0x85, 0x89, 0x5a, 0x96, 0xfd, 0xba, 0xaf};
++        const uint8_t cfb8[16] = {0x3b, 0x79, 0x42, 0x4c, 0x9c, 0x0d, 0xd4, 0x36, 0xba, 0xce, 0x9e, 0x0e, 0xd4, 0x58, 0x6a, 0x4f};
++        struct Mode { const char16_t* name; const uint8_t* cipher; int32_t len, step; } modes[] = {
++            {u"ChainingModeCBC", cbc, 32, 16}, {u"ChainingModeECB", ecb, 32, 16}, {u"ChainingModeCFB", cfb8, 16, 1}};
++        for (const Mode& m : modes) {
++            intptr_t aes = 0, key = 0;
++            expect_eq(shim::BCryptOpenAlgorithmProvider(&aes, const_cast<char16_t*>(u"AES"), nullptr, 0), kStatusSuccess, "open AES");
++            expect_eq(shim::BCryptSetProperty(aes, const_cast<char16_t*>(u"ChainingMode"), const_cast<char16_t*>(m.name), 32, 0),
++                      kStatusSuccess, "AES mode");
++            expect_eq(shim::BCryptImportKey(aes, 0, const_cast<char16_t*>(u"KeyDataBlob"), &key, 0, 0, &blob, 28, 0),
++                      kStatusSuccess, "AES key");
++            uint8_t iv[16], buf[32];
++            int32_t got = 0;
++            for (int i = 0; i < 16; ++i) iv[i] = static_cast<uint8_t>(i);
++            for (int32_t at = 0; at < m.len; at += m.step)
++                expect_eq(shim::BCryptEncrypt(key, const_cast<uint8_t*>(plain) + at, m.step, 0, iv, 16, buf + at, m.step, &got, 0),
++                          kStatusSuccess, "AES encrypt");
++            expect_eq(std::memcmp(buf, m.cipher, static_cast<size_t>(m.len)), 0, "AES ciphertext");
++            for (int i = 0; i < 16; ++i) iv[i] = static_cast<uint8_t>(i);
++            for (int32_t at = 0; at < m.len; at += m.step)
++                expect_eq(shim::BCryptDecrypt(key, buf + at, m.step, 0, iv, 16, buf + at, m.step, &got, 0), kStatusSuccess,
++                          "AES decrypt in place");
++            expect_eq(std::memcmp(buf, plain, static_cast<size_t>(m.len)), 0, "AES plaintext");
++            expect_eq(shim::BCryptDestroyKey(key), kStatusSuccess, "AES destroy key");
++            expect_eq(shim::BCryptCloseAlgorithmProvider(aes, 0), kStatusSuccess, "close AES");
++        }
++    }
++
+     // MD5("abc") and SHA1("abc") via pseudo-handles + BCryptHash one-shot.
+     uint8_t md5_out[16]{};
+     expect_eq(shim::BCryptHash(0x21u, nullptr, 0, const_cast<char*>("abc"), 3, md5_out, 16), kStatusSuccess,

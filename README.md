@@ -38,6 +38,7 @@ And tips are appreciated.
     <img src="https://cdn.buymeacoffee.com/buttons/v2/default-yellow.png" alt="Buy Me a Coffee" height="48">
   </a>
 </div>
+<div><p></p></div>
 
 | Coin | Address |
 |---|---|
